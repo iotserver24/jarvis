@@ -236,6 +236,23 @@ class App:
 
 
 def main() -> None:
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    if "--legacy" not in sys.argv:
+        sys_py = shutil.which("python3", path="/usr/bin") or "/usr/bin/python3"
+        shell = Path(__file__).resolve().parent / "gtk_shell.py"
+        if Path(sys_py).is_file() and shell.is_file():
+            check = subprocess.run(
+                [sys_py, "-c", "import gi; gi.require_version('Gtk','4.0'); gi.require_version('WebKit','6.0')"],
+                capture_output=True,
+            )
+            if check.returncode == 0:
+                os.execv(sys_py, [sys_py, str(shell)])
+
     cfg = Config.load()
     app = App(cfg)
     app.ui.run()
