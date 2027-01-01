@@ -29,15 +29,20 @@ class OverlayUI:
         on_text: Callable[[str], None],
         on_stop: Callable[[], None] | None = None,
         on_close: Callable[[], None] | None = None,
+        on_summon: Callable[[], None] | None = None,
     ):
         self.cfg = cfg
         self.on_text = on_text
         self.on_stop = on_stop or (lambda: None)
         self.on_close = on_close or (lambda: None)
+        self.on_summon = on_summon
         self._listening = False
         self._stop_listening = threading.Event()
         self._recognizer = SpeechRecognizer(cfg)
         self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
+        self._typewriter_id: str | None = None
+        self._typewriter_remaining = ""
+        self._has_partial = False
         self._closed = False
         self._dx = 0
         self._dy = 0
@@ -106,6 +111,7 @@ class OverlayUI:
         self.log.tag_config("user", foreground=ACCENT)
         self.log.tag_config("jarvis", foreground=FG)
         self.log.tag_config("muted", foreground="#6b7280")
+        self.log.tag_config("partial", foreground="#6b7280")
 
         self.entry = tk.Entry(
             self.root,
@@ -134,6 +140,7 @@ class OverlayUI:
         self.mic_btn.pack(side="left")
 
         self.root.bind_all(HOTKEY, lambda _e: self._toggle_listen())
+        self.root.bind_all("<Alt-Up>", lambda _e: self.expand())
 
     # --- thread-safe dispatch ---
     def _on_ui(self, fn: Callable[[], None]) -> None:
@@ -177,6 +184,12 @@ class OverlayUI:
             return
         self._closed = True
         self._stop_listening.set()
+        if self._typewriter_id is not None:
+            try:
+                self.root.after_cancel(self._typewriter_id)
+            except tk.TclError:
+                pass
+            self._typewriter_id = None
         try:
             self.on_close()
         finally:
@@ -185,14 +198,115 @@ class OverlayUI:
             except tk.TclError:
                 pass
 
+    def expand(self) -> None:
+        def apply():
+            self.root.deiconify()
+            self.root.lift()
+        self._on_ui(apply)
+
+    def show_near(self, orb_x: int, orb_y: int, orb_w: int, orb_h: int) -> None:
+        """Open the chat panel adjacent to the orb (above it, clamped on-screen)."""
+        def apply():
+            self.root.update_idletasks()
+            pw = max(420, self.root.winfo_width() or 420)
+            ph = max(260, self.root.winfo_height() or 260)
+            sw = self.root.winfo_screenwidth()
+            sh = self.root.winfo_screenheight()
+            x = max(12, min(orb_x + orb_w - pw, sw - pw - 12))
+            y = orb_y - ph - 10
+            if y < 12:
+                y = max(12, min(orb_y + orb_h + 10, sh - ph - 12))
+            self.root.geometry(f"+{x}+{y}")
+            self.root.deiconify()
+            self.root.lift()
+        self._on_ui(apply)
+
     # --- conversation log (thread-safe) ---
+    def _flush_typewriter(self) -> None:
+        if self._typewriter_id is not None:
+            try:
+                self.root.after_cancel(self._typewriter_id)
+            except tk.TclError:
+                pass
+            self._typewriter_id = None
+        if self._typewriter_remaining:
+            self.log.configure(state="normal")
+            self.log.insert("end", self._typewriter_remaining + "\n", "jarvis")
+            self.log.see("end")
+            self.log.configure(state="disabled")
+            self._typewriter_remaining = ""
+
+    def _clear_partial_unlocked(self) -> None:
+        if self._has_partial:
+            ranges = self.log.tag_ranges("partial")
+            if ranges:
+                self.log.delete(ranges[0], ranges[-1])
+            self._has_partial = False
+
     def _append(self, text: str, tag: str) -> None:
         def apply():
+            self._flush_typewriter()
             self.log.configure(state="normal")
+            self._clear_partial_unlocked()
             self.log.insert("end", text + "\n", tag)
             self.log.see("end")
             self.log.configure(state="disabled")
         self._on_ui(apply)
+
+    def show_partial(self, text: str) -> None:
+        """Show/update live partial STT text on a single muted line."""
+        def apply():
+            self.log.configure(state="normal")
+            self._clear_partial_unlocked()
+            if text.strip():
+                self.log.insert("end", f"  … {text.strip()}\n", "partial")
+                self._has_partial = True
+                self.log.see("end")
+            self.log.configure(state="disabled")
+        self._on_ui(apply)
+
+    def clear_partial(self) -> None:
+        self.show_partial("")
+
+    def typewriter(
+        self,
+        text: str,
+        chars_per_tick: int = 3,
+        on_done: Callable[[], None] | None = None,
+    ) -> None:
+        """Reveal a Jarvis reply at 2–4 chars per 33 ms tick."""
+        step = max(1, min(6, chars_per_tick))
+
+        def start():
+            self._flush_typewriter()
+            self.log.configure(state="normal")
+            self._clear_partial_unlocked()
+            self.log.insert("end", "jarvis: ", "jarvis")
+            self.log.see("end")
+            self.log.configure(state="disabled")
+            self._typewriter_remaining = text
+
+            def tick():
+                self._typewriter_id = None
+                if self._closed:
+                    return
+                chunk = self._typewriter_remaining[:step]
+                self._typewriter_remaining = self._typewriter_remaining[step:]
+                self.log.configure(state="normal")
+                if chunk:
+                    self.log.insert("end", chunk, "jarvis")
+                if not self._typewriter_remaining:
+                    self.log.insert("end", "\n", "jarvis")
+                self.log.see("end")
+                self.log.configure(state="disabled")
+                if self._typewriter_remaining:
+                    self._typewriter_id = self.root.after(33, tick)
+                elif on_done:
+                    on_done()
+
+            self._typewriter_id = self.root.after(33, tick)
+
+        self._on_ui(start)
 
     def show_user(self, text: str) -> None:
         self._append(f"you: {text}", "user")
@@ -202,6 +316,15 @@ class OverlayUI:
 
     def show_status(self, text: str) -> None:
         self._on_ui(lambda: self.status.configure(text=text))
+
+    def set_listening_indicator(self, listening: bool) -> None:
+        def apply():
+            self._listening = listening
+            if listening:
+                self.mic_btn.configure(text="🔴  listening… (Alt+Home or click to stop)", fg="#ff6b6b")
+            else:
+                self.mic_btn.configure(text="🎙  Talk (Alt+Home or click)", fg=FG)
+        self._on_ui(apply)
 
     def show_tool(self, name: str, detail: str = "") -> None:
         compact = " ".join(detail.split())[:80]
@@ -218,6 +341,9 @@ class OverlayUI:
 
     # --- voice input ---
     def _toggle_listen(self) -> None:
+        if self.on_summon is not None:
+            self.on_summon()
+            return
         if self._listening:
             self._stop_listening.set()
         else:
