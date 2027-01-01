@@ -110,8 +110,19 @@ Non-goals for v1: wake word, mobile/Android client, multi-device sync.
   content can also break some providers — send no user message at all on
   follow-up rounds).
 - Vision: send screenshots as `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`
-  on the same endpoint. **Not yet verified** that this endpoint accepts image input —
-  test early; if it doesn't, route vision through a separate multimodal model id.
+  on the same endpoint. **VERIFIED working on this key with DeepSeek** (read text off
+  a synthetic image and described the real desktop). Quirk: on desktop-sized
+  screenshots this model can put the whole answer in `reasoning`/`reasoning_content`
+  with `content` empty (finish_reason=length if max_tokens too low) — vision calls
+  use max_tokens 2000 and fall back to the reasoning field (handled in `tools.py`).
+
+### 3.4 Screenshot capture on this Wayland session (tested 2027-01-01)
+
+- `gnome-screenshot` produces no file; `grim` fails ("compositor doesn't support
+  the screen capture protocol"). Both are DEAD ends here.
+- The working path is **computer-use-linux's `screenshot` tool** (GNOME Shell
+  extension / xdg-desktop-portal backend) — verified live, full-desktop capture.
+- Screen capture and desktop control are the same MCP server (§3.6).
 
 ### 3.4 Mic capture — sounddevice
 
@@ -264,27 +275,31 @@ Optional: `"mic_device": <int>` (index from `python -c "import sounddevice as sd
 | Piper: voice download + `synthesize_wav` | ✅ verified (87 KB wav from text) |
 | `computer-use-linux` v0.7.81 + GNOME extension | ✅ updated, checksum-verified; `doctor`, `windows`, `apps`, `screenshot`, `mcp` verified |
 | `mcp_client.py` stdio bridge | ✅ built & verified live against `computer-use-linux mcp` |
-| `llm.py` streaming + tool-call parsing | ✅ updated (supports `None` follow-up + image content), ❌ untested with real API key |
-| `tools.py` (shell/apps/vision/files + MCP) | ✅ updated (`computer-use-linux` screenshot primary, `grim` fallback) |
+| `llm.py` streaming + tool-call parsing | ✅ verified vs live API (chat stream, tool round-trip with `None` follow-up, vision) |
+| `tools.py` (shell/apps/vision/files + MCP) | ✅ shell + vision verified live; vision needs `max_tokens≥2000` + reasoning-field fallback (this model answers vision in `reasoning`) |
 | `ui.py` overlay + push-to-talk | ✅ thread-safe (`root.after`), reuses `SpeechRecognizer`, guards STT errors |
 | `app.py` loop | ✅ updated (thread-safe UI, MCP tools merged, `max_tool_rounds=12`) |
-| `config.json` | ⚠️ placeholder API key — user must paste theirs |
-| End-to-end LLM run | ❌ blocked on user's API key |
+| `config.json` | ✅ real API key in place (gitignored; committed template is `config.example.json`) |
+| End-to-end LLM run | ✅ chat stream + tool round + vision verified against the live API (2027-01-01); full app-run with UI+voice still pending |
+| Git | ✅ local repo `main`; commit after every milestone (M0 `485ad32`, M4 `768efc4`) |
 | Global hotkey, streaming partials in UI, wake word, home automation | ❌ not started (by design, v1) |
 
-## 8. Remaining milestones (hand these to the executing agent)
+## 8. Remaining milestones (executing agent: commit after each!)
 
-1. **M1 — Make it run.** Paste the real API key into `config.json`, fix the
-   thread-safety bug in §3.5, then `uv pip install -e .` and run
-   `python -m jarvis`. Verify: typed message → streamed reply shows in overlay →
-   paplay speaks it. Then voice: Alt+Home → speak → transcript appears → reply.
-2. **M2 — Tool rounds.** Ask it something requiring `run_shell` (e.g. "what's my
-   battery percentage?") and confirm the tool call, the muted tool line in the
-   UI, and the final spoken answer. Confirm tool-result follow-up rounds don't
-   send an empty user message (§3.3).
-3. **M3 — Vision.** "What's on my screen?" → verify screenshot capture works on
-   this GNOME/Wayland session (gnome-screenshot vs grim) and that the endpoint
-   accepts image input; adjust if not.
+> **House rule (user, 2027-01-01): commit to the local git repo after every
+> milestone so work is never lost. Remote repo comes later.**
+
+0. **M0 — done** (commit `485ad32`): scaffold + verified voice stack + plan.
+4. **M4 — done** (commit `768efc4`): MCP desktop control + live-verified vision.
+1. **M1 — Make it run (REMAINING: the app itself).** API key is already in
+   `config.json`; the LLM/vision/tool paths are all verified at library level.
+   What remains: run `python -m jarvis`, verify the overlay renders, typed
+   message → streamed reply in UI → paplay speaks it, then Alt+Home voice round.
+2. **M2 — Tool rounds in the app.** Ask for something needing `run_shell`
+   ("what's my battery percentage?") and confirm the tool line in the UI plus
+   the spoken answer; confirm no empty user message on follow-up rounds (§3.3).
+3. **M3 — Vision in the app.** "What's on my screen?" through the overlay;
+   capture path already verified (§3.4: MCP only — gnome-screenshot/grim fail).
 4. **M4 — Desktop control via MCP.** Write `jarvis/mcp_client.py` (stdio
    JSON-RPC: initialize → tools/list → tools/call) and surface
    computer-use-linux's tools in `ToolBox` (see §3.6). Verify by voice:
