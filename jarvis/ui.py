@@ -1,6 +1,7 @@
 """Jarvis overlay UI: borderless always-on-top window, hotkey summon, thread-safe log."""
 from __future__ import annotations
 
+import queue
 import threading
 import tkinter as tk
 from typing import Callable
@@ -36,6 +37,7 @@ class OverlayUI:
         self._listening = False
         self._stop_listening = threading.Event()
         self._recognizer = SpeechRecognizer(cfg)
+        self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._closed = False
         self._dx = 0
         self._dy = 0
@@ -140,8 +142,26 @@ class OverlayUI:
         if threading.current_thread() is threading.main_thread():
             fn()
         else:
+            # Never call root.after() from worker threads — Tcl/Tk can silently drop
+            # or corrupt callbacks across threads. Enqueue for the main loop to drain.
+            self._ui_queue.put(fn)
+
+    def _drain_ui_queue(self) -> None:
+        if self._closed:
+            return
+        while True:
             try:
-                self.root.after(0, lambda: None if self._closed else fn())
+                fn = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except tk.TclError:
+                if self._closed:
+                    return
+        if not self._closed:
+            try:
+                self.root.after(30, self._drain_ui_queue)
             except tk.TclError:
                 pass
 
@@ -237,4 +257,5 @@ class OverlayUI:
         threading.Thread(target=worker, daemon=True).start()
 
     def run(self) -> None:
+        self.root.after(30, self._drain_ui_queue)
         self.root.mainloop()

@@ -12,7 +12,7 @@ from typing import Any
 import requests
 
 from .config import Config
-from .mcp_client import MCPStdioClient
+from .mcp_client import MCPClient
 
 # --- built-in tool schemas (OpenAI function-calling format) -----------------
 

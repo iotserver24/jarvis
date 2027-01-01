@@ -7,20 +7,45 @@ same client.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import threading
+from pathlib import Path
 
 
 class MCPError(RuntimeError):
     pass
 
 
+def _resolve_command(command: str | list[str] | None) -> list[str]:
+    if command is None:
+        cmd = ["computer-use-linux", "mcp"]
+    elif isinstance(command, str):
+        cmd = [command, "mcp"]
+    else:
+        cmd = list(command)
+    exe = cmd[0]
+    candidate = Path(exe).expanduser()
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        cmd[0] = str(candidate)
+    elif found := shutil.which(exe):
+        cmd[0] = found
+    else:
+        local_bin = Path.home() / ".local" / "bin" / exe
+        if local_bin.is_file() and os.access(local_bin, os.X_OK):
+            cmd[0] = str(local_bin)
+    return cmd
+
+
 class MCPStdioClient:
-    def __init__(self, command: list[str]):
+    def __init__(self, command: list[str], env: dict[str, str] | None = None):
         self.command = command
+        self._env = env
         self._proc: subprocess.Popen | None = None
         self._lock = threading.RLock()  # reentrant: first request handshakes inside the lock
         self._next_id = 1
+        self.server_info: dict = {}
 
     def _ensure_started(self) -> subprocess.Popen:
         if self._proc is None or self._proc.poll() is not None:
@@ -29,12 +54,14 @@ class MCPStdioClient:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                env=self._env,
             )
-            self._request("initialize", {
+            init = self._request("initialize", {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
                 "clientInfo": {"name": "jarvis", "version": "0.1"},
             })
+            self.server_info = init.get("serverInfo") or {}
             self._notify("notifications/initialized")
         return self._proc
 
@@ -51,7 +78,10 @@ class MCPStdioClient:
             line = proc.stdout.readline()
             if not line:
                 raise MCPError("MCP server closed the pipe")
-            msg = json.loads(line)
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
             if "id" in msg:  # skip server-initiated requests/notifications
                 return msg
 
@@ -115,15 +145,36 @@ class MCPClient:
     HIDDEN = {"run_batch", "setup_accessibility", "setup_window_targeting",
               "guard_accessibility", "get_diagnostics"}
 
-    def __init__(self, command: list[str] | None = None):
-        self._command = command or ["computer-use-linux", "mcp"]
+    def __init__(
+        self,
+        command: str | list[str] | None = None,
+        persist_remote_desktop: bool = True,
+    ):
+        self._command = _resolve_command(command)
+        self._env = os.environ.copy()
+        if persist_remote_desktop:
+            self._env["COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP"] = "1"
         self._client: MCPStdioClient | None = None
         self._tool_names: set[str] | None = None
 
     def _ensure(self) -> MCPStdioClient:
         if self._client is None:
-            self._client = MCPStdioClient(self._command)
+            self._client = MCPStdioClient(self._command, env=self._env)
         return self._client
+
+    @property
+    def server_info(self) -> dict:
+        if self._client is None:
+            return {}
+        return self._client.server_info
+
+    @property
+    def tool_names(self) -> set[str]:
+        return {n for n in self._raw_names() if n not in self.HIDDEN}
+
+    def start(self) -> None:
+        self._ensure()._ensure_started()
+        self._raw_names()
 
     def _raw_names(self) -> set[str]:
         if self._tool_names is None:
