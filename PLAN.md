@@ -277,11 +277,11 @@ Optional: `"mic_device": <int>` (index from `python -c "import sounddevice as sd
 | `mcp_client.py` stdio bridge | ✅ built & verified live against `computer-use-linux mcp` |
 | `llm.py` streaming + tool-call parsing | ✅ verified vs live API (chat stream, tool round-trip with `None` follow-up, vision) |
 | `tools.py` (shell/apps/vision/files + MCP) | ✅ shell + vision verified live; vision needs `max_tokens≥2000` + reasoning-field fallback (this model answers vision in `reasoning`) |
-| `ui.py` overlay + push-to-talk | ✅ thread-safe (`root.after`), reuses `SpeechRecognizer`, guards STT errors |
-| `app.py` loop | ✅ updated (thread-safe UI, MCP tools merged, `max_tool_rounds=12`) |
+| `ui.py` overlay + push-to-talk | ✅ verified live (508×260 viewable); fixed silent `root.after` cross-thread bug with main-thread `queue.Queue`; reuses `SpeechRecognizer`, guards STT errors |
+| `app.py` loop | ✅ verified live (M1 + M2: MCP warmup, typed turn, `run_shell` tool round, TTS, `max_tool_rounds=12`) |
 | `config.json` | ✅ real API key in place (gitignored; committed template is `config.example.json`) |
-| End-to-end LLM run | ✅ chat stream + tool round + vision verified against the live API (2027-01-01); full app-run with UI+voice still pending |
-| Git | ✅ local repo `main`; commit after every milestone (M0 `485ad32`, M4 `768efc4`) |
+| End-to-end LLM run | ✅ M1 (overlay → stream → Piper/`paplay` exit 0, 56 KB wav) + M2 (`run_shell` battery `81%`, no empty user follow-up, `paplay` exit 0) verified live in-app; Alt+Home mic test pending user voice check |
+| Git | ✅ local repo `main`; commit after every milestone (M0 `485ad32`, M4 `768efc4`, M1 `4304479`, M2 below) |
 | Global hotkey, streaming partials in UI, wake word, home automation | ❌ not started (by design, v1) |
 
 ## 8. Remaining milestones (executing agent: commit after each!)
