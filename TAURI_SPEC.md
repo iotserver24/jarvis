@@ -98,6 +98,25 @@ externalBin sidecar, icons, `.deb` build; document build in README. Acceptance:
 `cargo tauri build` produces an installable artifact that runs on this machine
 without the dev venv.
 
+**T6 — Expressive TTS upgrade: KittenTTS 2 Mini (VERIFIED on this machine).**
+Replace/augment Piper with `kittenml`'s KittenTTS 2 Mini — verified live
+2027-01-01: 83 MB int8 ONNX, CPU RTF 0.23 warm (4× realtime), 118 voices,
+emotion control via leading `[joyful] [excited] [stern] [sad] [nervous]
+[surprised] [tender] [angry] [contemplative] [mundane]` tags, inline vocal
+events `<laugh> <giggle> <gasp> <sigh> <growl> <gulp> <scoff> <sob> <um>
+<pause>`, emphasis `(((word)))`. Voice: pick an English voice from
+`m.available_voices["en"]` (test used "Eleanor"). Install needs
+`pip install kittenml` PLUS `spacy` model `en_core_web_sm`
+(`python -m spacy download` or the GitHub release wheel — the pip name
+`en-core-web-sm` does not resolve), and `misaki[en]` (pulls num2words/spacy).
+Default backend ONNX int8, no torch needed if installed with care
+(`--no-deps` route is fragile; full `pip install kittenml` is reliable).
+Emotion is beta: it steers, not guarantees. Let the LLM add tags naturally:
+update the system prompt to sprinkle `<laugh>`/`[excited]` where fitting.
+Acceptance: battery question answered aloud with the chosen voice, an
+`[excited]` greeting and a `<laugh>` line demonstrably differ from flat Piper
+output; Piper stays as `tts_engine: "piper" | "kitten" | "off"` fallback.
+
 ## Wayland/GNOME cautions
 
 - Frameless + transparency: use Tauri `transparent: true`, `decorations: false`;
