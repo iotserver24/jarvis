@@ -12,7 +12,7 @@ from typing import Any
 import requests
 
 from .config import Config
-from .mcp_client import MCPClient
+from .mcp_client import MCPStdioClient
 
 # --- built-in tool schemas (OpenAI function-calling format) -----------------
 
@@ -244,12 +244,18 @@ class ToolBox:
                             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
                         ]},
                     ],
-                    "max_tokens": 600,
+                    # vision prompts run long on this model: give the reasoning
+                    # phase room, else finish_reason=length cuts it off empty
+                    "max_tokens": 2000,
                 },
                 timeout=120,
             )
             resp.raise_for_status()
-            return _clip(resp.json()["choices"][0]["message"]["content"] or "(no answer)")
+            msg = resp.json()["choices"][0]["message"]
+            # this model can put the whole vision answer in reasoning with
+            # content empty — fall back rather than reporting "(no answer)"
+            answer = msg.get("content") or msg.get("reasoning") or msg.get("reasoning_content") or "(no answer)"
+            return _clip(answer)
         except Exception as e:
             return f"error: vision request failed: {e}"
 

@@ -19,7 +19,7 @@ class MCPStdioClient:
     def __init__(self, command: list[str]):
         self.command = command
         self._proc: subprocess.Popen | None = None
-        self._lock = threading.Lock()  # one request at a time on the pipe
+        self._lock = threading.RLock()  # reentrant: first request handshakes inside the lock
         self._next_id = 1
 
     def _ensure_started(self) -> subprocess.Popen:
@@ -88,3 +88,69 @@ class MCPStdioClient:
         if self._proc and self._proc.poll() is None:
             self._proc.terminate()
         self._proc = None
+
+
+class MCPToolResult:
+    """Flattened tool result for the ToolBox: text plus any images."""
+
+    def __init__(self, content: list[dict]):
+        self.text = " ".join(
+            c.get("text", "") for c in content if c.get("type") == "text"
+        ).strip()
+        self.images = [
+            {"data": c["data"], "mime_type": c.get("mimeType", "image/png")}
+            for c in content
+            if c.get("type") == "image" and "data" in c
+        ]
+        self.is_error = False
+
+
+class MCPClient:
+    """computer-use-linux wrapper the ToolBox talks to.
+
+    Hides the raw protocol client and filters the tool list down to what
+    an assistant needs (skip low-level internals like run_batch/setup_*).
+    """
+
+    HIDDEN = {"run_batch", "setup_accessibility", "setup_window_targeting",
+              "guard_accessibility", "get_diagnostics"}
+
+    def __init__(self, command: list[str] | None = None):
+        self._command = command or ["computer-use-linux", "mcp"]
+        self._client: MCPStdioClient | None = None
+        self._tool_names: set[str] | None = None
+
+    def _ensure(self) -> MCPStdioClient:
+        if self._client is None:
+            self._client = MCPStdioClient(self._command)
+        return self._client
+
+    def _raw_names(self) -> set[str]:
+        if self._tool_names is None:
+            result = self._ensure()._request("tools/list", {})
+            self._tool_names = {t["name"] for t in result.get("tools", [])}
+        return self._tool_names
+
+    def has_tool(self, name: str) -> bool:
+        return name in self._raw_names() and name not in self.HIDDEN
+
+    def openai_tools(self) -> list[dict]:
+        """MCP tools as OpenAI function schemas (minus hidden internals)."""
+        result = self._ensure()._request("tools/list", {})
+        return [
+            {"type": "function", "function": {
+                "name": t["name"],
+                "description": t.get("description", ""),
+                "parameters": t.get("inputSchema", {"type": "object", "properties": {}}),
+            }}
+            for t in result.get("tools", [])
+            if t["name"] not in self.HIDDEN
+        ]
+
+    def call_tool(self, name: str, arguments: dict | None = None) -> MCPToolResult:
+        return MCPToolResult(self._ensure().call_tool(name, arguments))
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
