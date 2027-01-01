@@ -12,15 +12,33 @@ from .stt import SpeechRecognizer
 HOTKEY = "<Alt-Home>"  # in-app binding when the window is focused
 FG = "#e6e6e6"
 BG = "#12141a"
+SURFACE = "#161a22"
+SURFACE_HOVER = "#1f2532"
+SURFACE_ACTIVE = "#262e3e"
+CHIP_BG = "#1c2740"
+CHIP_FG = "#7aaaff"
 ACCENT = "#4f8cff"
+MUTED = "#6b7280"
+STATUS_FG = "#8a93a6"
+FONT_BODY = ("Sans", 11)
+FONT_LABEL = ("Sans", 11, "bold")
+FONT_STATUS = ("Sans", 9)
+FONT_CHIP = ("Sans", 8, "bold")
 IDLE_STATUS = "Alt+Home: talk  •  type below  •  Esc hides"
 
 
-class OverlayUI:
-    """A single always-on-top frameless window showing conversation state.
+def _rounded_pill(canvas: tk.Canvas, w: int, h: int, fill: str) -> None:
+    r = h // 2
+    canvas.create_oval(0, 0, h, h, fill=fill, outline="")
+    canvas.create_oval(w - h, 0, w, h, fill=fill, outline="")
+    canvas.create_rectangle(r, 0, w - r, h, fill=fill, outline="")
 
-    All public display methods are thread-safe (mutations dispatch through
-    root.after when called from worker threads).
+
+class OverlayUI:
+    """A single always-on-top frameless chat panel styled to match SummonOrb.
+
+    All public display methods are thread-safe (mutations enqueue onto a
+    main-thread queue drained by root.after).
     """
 
     def __init__(
@@ -30,12 +48,14 @@ class OverlayUI:
         on_stop: Callable[[], None] | None = None,
         on_close: Callable[[], None] | None = None,
         on_summon: Callable[[], None] | None = None,
+        on_expand: Callable[[], None] | None = None,
     ):
         self.cfg = cfg
         self.on_text = on_text
         self.on_stop = on_stop or (lambda: None)
         self.on_close = on_close or (lambda: None)
         self.on_summon = on_summon
+        self.on_expand = on_expand
         self._listening = False
         self._stop_listening = threading.Event()
         self._recognizer = SpeechRecognizer(cfg)
@@ -52,95 +72,153 @@ class OverlayUI:
         self.root.configure(bg=BG)
         self.root.attributes("-topmost", True)
         self.root.geometry("+60+60")
-        self.root.minsize(420, 260)
+        self.root.minsize(420, 280)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
-        # frameless + always-on-top, draggable by the top bar chip
+        # frameless + always-on-top, draggable by the top bar / chip
         self.root.overrideredirect(True)
-        topbar = tk.Frame(self.root, bg=BG)
-        topbar.pack(fill="x", padx=4, pady=4)
+        outer = tk.Frame(self.root, bg=BG, padx=12, pady=12, bd=0, highlightthickness=0)
+        outer.pack(fill="both", expand=True)
+
+        topbar = tk.Frame(outer, bg=BG, bd=0, highlightthickness=0)
+        topbar.pack(fill="x", pady=(0, 8))
         topbar.bind("<Button-1>", self._start_move)
         topbar.bind("<B1-Motion>", self._do_move)
 
-        close_btn = tk.Button(
+        # Subtle rounded JARVIS pill chip (dim blue, small-caps feel)
+        chip_w, chip_h = 74, 22
+        chip = tk.Canvas(
             topbar,
-            text="×",
-            command=self.close,
+            width=chip_w,
+            height=chip_h,
             bg=BG,
-            fg="#8a93a6",
-            activebackground="#232733",
-            activeforeground="#ffffff",
             bd=0,
-            padx=6,
-            font=("Sans", 11, "bold"),
+            highlightthickness=0,
         )
-        close_btn.pack(side="right")
-
-        chip = tk.Label(
-            topbar,
-            text=" JARVIS ",
-            bg=ACCENT,
-            fg="#ffffff",
-            font=("Sans", 10, "bold"),
+        _rounded_pill(chip, chip_w, chip_h, CHIP_BG)
+        chip.create_text(
+            chip_w // 2,
+            chip_h // 2,
+            text="JARVIS",
+            fill=CHIP_FG,
+            font=FONT_CHIP,
         )
-        chip.pack(side="right", padx=(0, 4))
+        chip.pack(side="left")
         chip.bind("<Button-1>", self._start_move)
         chip.bind("<B1-Motion>", self._do_move)
 
+        # Subtle hide dot instead of an × chrome button (Esc also hides; Ctrl+Q quits)
+        hide_dot = tk.Canvas(
+            topbar,
+            width=12,
+            height=12,
+            bg=BG,
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        dot_id = hide_dot.create_oval(3, 3, 9, 9, fill="#3c4456", outline="")
+        hide_dot.pack(side="right", pady=5)
+        hide_dot.bind("<Button-1>", lambda _e: self.root.withdraw())
+        hide_dot.bind("<Enter>", lambda _e: hide_dot.itemconfig(dot_id, fill="#6b7280"))
+        hide_dot.bind("<Leave>", lambda _e: hide_dot.itemconfig(dot_id, fill="#3c4456"))
+
         self.status = tk.Label(
-            self.root,
+            outer,
             text=IDLE_STATUS,
             bg=BG,
-            fg="#8a93a6",
-            font=("Sans", 10),
+            fg=STATUS_FG,
+            font=FONT_STATUS,
             anchor="w",
+            bd=0,
+            highlightthickness=0,
         )
-        self.status.pack(fill="x", padx=12)
+        self.status.pack(fill="x", pady=(0, 8))
+
+        # Flat dark conversation card (padding instead of borders)
+        log_card = tk.Frame(outer, bg=SURFACE, padx=10, pady=8, bd=0, highlightthickness=0)
+        log_card.pack(fill="both", expand=True, pady=(0, 10))
 
         self.log = tk.Text(
-            self.root,
-            bg=BG,
+            log_card,
+            bg=SURFACE,
             fg=FG,
             bd=0,
+            highlightthickness=0,
+            relief="flat",
             height=10,
             wrap="word",
-            font=("Sans", 12),
+            font=FONT_BODY,
             state="disabled",
+            spacing1=2,
+            spacing3=6,
+            insertbackground=FG,
+            selectbackground="#243554",
+            selectforeground=FG,
         )
-        self.log.pack(fill="both", expand=True, padx=12, pady=8)
-        self.log.tag_config("user", foreground=ACCENT)
-        self.log.tag_config("jarvis", foreground=FG)
-        self.log.tag_config("muted", foreground="#6b7280")
-        self.log.tag_config("partial", foreground="#6b7280")
+        self.log.pack(fill="both", expand=True)
+        self.log.tag_config("label", foreground=ACCENT, font=FONT_LABEL)
+        self.log.tag_config("message", foreground=FG, font=FONT_BODY)
+        self.log.tag_config("user", foreground=FG, font=FONT_BODY)
+        self.log.tag_config("jarvis", foreground=FG, font=FONT_BODY)
+        self.log.tag_config("muted", foreground=MUTED, font=FONT_STATUS)
+        self.log.tag_config("partial", foreground=MUTED, font=FONT_STATUS)
+
+        # Flat padded input field with subtle hover tint
+        entry_card = tk.Frame(outer, bg=SURFACE, padx=10, pady=8, bd=0, highlightthickness=0)
+        entry_card.pack(fill="x", pady=(0, 10))
 
         self.entry = tk.Entry(
-            self.root,
-            bg="#1a1d26",
+            entry_card,
+            bg=SURFACE,
             fg=FG,
             bd=0,
-            font=("Sans", 12),
-            insertbackground=FG,
+            highlightthickness=0,
+            relief="flat",
+            font=FONT_BODY,
+            insertbackground=ACCENT,
+            selectbackground="#243554",
+            selectforeground=FG,
         )
-        self.entry.pack(fill="x", padx=12, pady=(0, 4))
+        self.entry.pack(fill="x")
         self.entry.bind("<Return>", self._submit)
         self.entry.bind("<Escape>", lambda _e: self.root.withdraw())
 
-        btns = tk.Frame(self.root, bg=BG)
-        btns.pack(fill="x", padx=12, pady=(0, 10))
+        def _entry_hover(bg: str) -> None:
+            entry_card.configure(bg=bg)
+            self.entry.configure(bg=bg)
+
+        entry_card.bind("<Enter>", lambda _e: _entry_hover(SURFACE_HOVER))
+        entry_card.bind("<Leave>", lambda _e: _entry_hover(SURFACE))
+        self.entry.bind("<Enter>", lambda _e: _entry_hover(SURFACE_HOVER))
+        self.entry.bind("<Leave>", lambda _e: _entry_hover(SURFACE))
+
+        btns = tk.Frame(outer, bg=BG, bd=0, highlightthickness=0)
+        btns.pack(fill="x")
         self.mic_btn = tk.Button(
             btns,
-            text="🎙  Talk (Alt+Home or click)",
+            text="🎙  Talk  •  Alt+Home",
             command=self._toggle_listen,
-            bg="#1a1d26",
+            bg=SURFACE,
             fg=FG,
-            activebackground="#232733",
+            activebackground=SURFACE_ACTIVE,
+            activeforeground="#ffffff",
+            relief="flat",
             bd=0,
-            padx=10,
+            highlightthickness=0,
+            padx=14,
+            pady=7,
+            font=FONT_STATUS,
+            cursor="hand2",
         )
         self.mic_btn.pack(side="left")
+        self.mic_btn.bind("<Enter>", lambda _e: self.mic_btn.configure(bg=SURFACE_HOVER))
+        self.mic_btn.bind("<Leave>", lambda _e: self.mic_btn.configure(bg=SURFACE))
 
+        self.root.bind("<Escape>", lambda _e: self.root.withdraw())
         self.root.bind_all(HOTKEY, lambda _e: self._toggle_listen())
-        self.root.bind_all("<Alt-Up>", lambda _e: self.expand())
+        self.root.bind_all("<Alt-Up>", lambda _e: self.on_expand() if self.on_expand else self.expand())
+        self.root.bind_all("<Control-q>", lambda _e: self.close())
 
     # --- thread-safe dispatch ---
     def _on_ui(self, fn: Callable[[], None]) -> None:
@@ -281,7 +359,7 @@ class OverlayUI:
             self._flush_typewriter()
             self.log.configure(state="normal")
             self._clear_partial_unlocked()
-            self.log.insert("end", "jarvis: ", "jarvis")
+            self.log.insert("end", "jarvis: ", "label")
             self.log.see("end")
             self.log.configure(state="disabled")
             self._typewriter_remaining = text
@@ -294,9 +372,9 @@ class OverlayUI:
                 self._typewriter_remaining = self._typewriter_remaining[step:]
                 self.log.configure(state="normal")
                 if chunk:
-                    self.log.insert("end", chunk, "jarvis")
+                    self.log.insert("end", chunk, "message")
                 if not self._typewriter_remaining:
-                    self.log.insert("end", "\n", "jarvis")
+                    self.log.insert("end", "\n", "message")
                 self.log.see("end")
                 self.log.configure(state="disabled")
                 if self._typewriter_remaining:
@@ -308,11 +386,22 @@ class OverlayUI:
 
         self._on_ui(start)
 
+    def _append_labeled(self, label: str, text: str) -> None:
+        def apply():
+            self._flush_typewriter()
+            self.log.configure(state="normal")
+            self._clear_partial_unlocked()
+            self.log.insert("end", f"{label}: ", "label")
+            self.log.insert("end", text + "\n", "message")
+            self.log.see("end")
+            self.log.configure(state="disabled")
+        self._on_ui(apply)
+
     def show_user(self, text: str) -> None:
-        self._append(f"you: {text}", "user")
+        self._append_labeled("you", text)
 
     def show_jarvis(self, text: str) -> None:
-        self._append(f"jarvis: {text}", "jarvis")
+        self._append_labeled("jarvis", text)
 
     def show_status(self, text: str) -> None:
         self._on_ui(lambda: self.status.configure(text=text))
@@ -321,9 +410,9 @@ class OverlayUI:
         def apply():
             self._listening = listening
             if listening:
-                self.mic_btn.configure(text="🔴  listening… (Alt+Home or click to stop)", fg="#ff6b6b")
+                self.mic_btn.configure(text="🔴  Listening…  •  Alt+Home", fg="#ff6b6b")
             else:
-                self.mic_btn.configure(text="🎙  Talk (Alt+Home or click)", fg=FG)
+                self.mic_btn.configure(text="🎙  Talk  •  Alt+Home", fg=FG)
         self._on_ui(apply)
 
     def show_tool(self, name: str, detail: str = "") -> None:

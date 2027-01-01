@@ -43,6 +43,7 @@ class App:
             on_stop=self.dismiss,
             on_close=self.shutdown,
             on_summon=self.summon_toggle,
+            on_expand=self.expand_chat,
         )
         self.orb = SummonOrb(
             self.ui.root,
@@ -188,6 +189,7 @@ class App:
                     if not arc_stopped:
                         arc_stopped = True
                         self.orb.stop_thinking_arc()
+                        self.expand_chat()
 
                 turn = self.llm.stream_turn(
                     text,
@@ -216,6 +218,7 @@ class App:
 
                 answer = turn.content.strip() or "(no answer)"
                 self.orb.stop_thinking_arc()
+                self.expand_chat()
                 self.ui.typewriter(answer)
                 self.ui.show_status(IDLE_STATUS)
                 if self.cfg.tts_enabled:
