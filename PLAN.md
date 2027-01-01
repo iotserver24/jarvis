@@ -278,10 +278,10 @@ Optional: `"mic_device": <int>` (index from `python -c "import sounddevice as sd
 | `llm.py` streaming + tool-call parsing | ✅ verified vs live API (chat stream, tool round-trip with `None` follow-up, vision) |
 | `tools.py` (shell/apps/vision/files + MCP) | ✅ shell + vision verified live; vision needs `max_tokens≥2000` + reasoning-field fallback (this model answers vision in `reasoning`) |
 | `ui.py` overlay + push-to-talk | ✅ verified live (508×260 viewable); fixed silent `root.after` cross-thread bug with main-thread `queue.Queue`; reuses `SpeechRecognizer`, guards STT errors |
-| `app.py` loop | ✅ verified live (M1 + M2: MCP warmup, typed turn, `run_shell` tool round, TTS, `max_tool_rounds=12`) |
+| `app.py` loop | ✅ verified live (M1 + M2 + M3: MCP warmup, typed turn, `run_shell`, `look_at_screen` vision, TTS, `max_tool_rounds=12`) |
 | `config.json` | ✅ real API key in place (gitignored; committed template is `config.example.json`) |
-| End-to-end LLM run | ✅ M1 (overlay → stream → Piper/`paplay` exit 0, 56 KB wav) + M2 (`run_shell` battery `81%`, no empty user follow-up, `paplay` exit 0) verified live in-app; Alt+Home mic test pending user voice check |
-| Git | ✅ local repo `main`; commit after every milestone (M0 `485ad32`, M4 `768efc4`, M1 `4304479`, M2 below) |
+| End-to-end LLM run | ✅ M1 (overlay → stream → Piper/`paplay` exit 0, 56 KB wav) + M2 (`run_shell` battery `81%`, no empty user follow-up, `paplay` exit 0) + M3 (`look_at_screen` via MCP saw overlay & assistant window, `paplay` exit 0, 530 KB wav) verified live in-app; Alt+Home mic test pending user voice check |
+| Git | ✅ local repo `main`; commit after every milestone (M0 `485ad32`, M4 `768efc4`, M1 `4304479`, M2 `a035b3a`, M3 below) |
 | Global hotkey, streaming partials in UI, wake word, home automation | ❌ not started (by design, v1) |
 
 ## 8. Remaining milestones (executing agent: commit after each!)
@@ -290,21 +290,10 @@ Optional: `"mic_device": <int>` (index from `python -c "import sounddevice as sd
 > milestone so work is never lost. Remote repo comes later.**
 
 0. **M0 — done** (commit `485ad32`): scaffold + verified voice stack + plan.
+1. **M1 — done** (commit `4304479`): fixed `MCPClient` wiring + silent `root.after` cross-thread bug (now main-thread `queue.Queue`); live-verified overlay (508×260 viewable), MCP warmup (`v0.7.81`, 18 tools), typed → streamed reply (`Jarvis online.`), Piper voice download + `paplay` exit 0. Only physical `Alt+Home` mic round remains for the user to try.
+2. **M2 — done** (commit `a035b3a`): live-verified `run_shell` tool round in-app (battery `81%`, muted `⚙ run_shell` line, no empty user message on follow-up, `paplay` exit 0).
+3. **M3 — done**: live-verified `look_at_screen` vision in-app via MCP (identified the live `"thinking…"` JARVIS overlay and right-side coding assistant window, `paplay` exit 0).
 4. **M4 — done** (commit `768efc4`): MCP desktop control + live-verified vision.
-1. **M1 — Make it run (REMAINING: the app itself).** API key is already in
-   `config.json`; the LLM/vision/tool paths are all verified at library level.
-   What remains: run `python -m jarvis`, verify the overlay renders, typed
-   message → streamed reply in UI → paplay speaks it, then Alt+Home voice round.
-2. **M2 — Tool rounds in the app.** Ask for something needing `run_shell`
-   ("what's my battery percentage?") and confirm the tool line in the UI plus
-   the spoken answer; confirm no empty user message on follow-up rounds (§3.3).
-3. **M3 — Vision in the app.** "What's on my screen?" through the overlay;
-   capture path already verified (§3.4: MCP only — gnome-screenshot/grim fail).
-4. **M4 — Desktop control via MCP.** Write `jarvis/mcp_client.py` (stdio
-   JSON-RPC: initialize → tools/list → tools/call) and surface
-   computer-use-linux's tools in `ToolBox` (see §3.6). Verify by voice:
-   "open Brave and type X into the search bar" — confirm the AT-SPI-targeted
-   click/type landed, and a window-list query reads real windows.
 5. **M5 — Polish.** Streaming deltas into the UI (optional), mic level meter,
    error toasts, `--toggle-listen` CLI + GNOME custom keybinding for global
    Alt+Home, `.desktop` file, gitignore `config.json` (keep `config.example.json`).
