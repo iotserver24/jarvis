@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+config.json
+*.wav
+/dist/
+jarvis.egg-info/

@@ -1,0 +1,12 @@
+{
+  "base_url": "https://api.openscale.so/v1",
+  "api_key": "PASTE-YOUR-KEY-HERE",
+  "model": "deepseek/deepseek-v4.1-flash-abliterated",
+  "stt_model": "en-es-it-pt",
+  "stt_language": "en",
+  "tts_voice": "en_US-lessac-medium",
+  "tts_enabled": true,
+  "stt_threads": 4,
+  "confirm_shell": true,
+  "history_messages": 20
+}

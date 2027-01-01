@@ -1,0 +1,240 @@
+"""Jarvis overlay UI: borderless always-on-top window, hotkey summon, thread-safe log."""
+from __future__ import annotations
+
+import threading
+import tkinter as tk
+from typing import Callable
+
+from .config import Config
+from .stt import SpeechRecognizer
+
+HOTKEY = "<Alt-Home>"  # in-app binding when the window is focused
+FG = "#e6e6e6"
+BG = "#12141a"
+ACCENT = "#4f8cff"
+IDLE_STATUS = "Alt+Home: talk  •  type below  •  Esc hides"
+
+
+class OverlayUI:
+    """A single always-on-top frameless window showing conversation state.
+
+    All public display methods are thread-safe (mutations dispatch through
+    root.after when called from worker threads).
+    """
+
+    def __init__(
+        self,
+        cfg: Config,
+        on_text: Callable[[str], None],
+        on_stop: Callable[[], None] | None = None,
+        on_close: Callable[[], None] | None = None,
+    ):
+        self.cfg = cfg
+        self.on_text = on_text
+        self.on_stop = on_stop or (lambda: None)
+        self.on_close = on_close or (lambda: None)
+        self._listening = False
+        self._stop_listening = threading.Event()
+        self._recognizer = SpeechRecognizer(cfg)
+        self._closed = False
+        self._dx = 0
+        self._dy = 0
+
+        self.root = tk.Tk()
+        self.root.title("Jarvis")
+        self.root.configure(bg=BG)
+        self.root.attributes("-topmost", True)
+        self.root.geometry("+60+60")
+        self.root.minsize(420, 260)
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+        # frameless + always-on-top, draggable by the top bar chip
+        self.root.overrideredirect(True)
+        topbar = tk.Frame(self.root, bg=BG)
+        topbar.pack(fill="x", padx=4, pady=4)
+        topbar.bind("<Button-1>", self._start_move)
+        topbar.bind("<B1-Motion>", self._do_move)
+
+        close_btn = tk.Button(
+            topbar,
+            text="×",
+            command=self.close,
+            bg=BG,
+            fg="#8a93a6",
+            activebackground="#232733",
+            activeforeground="#ffffff",
+            bd=0,
+            padx=6,
+            font=("Sans", 11, "bold"),
+        )
+        close_btn.pack(side="right")
+
+        chip = tk.Label(
+            topbar,
+            text=" JARVIS ",
+            bg=ACCENT,
+            fg="#ffffff",
+            font=("Sans", 10, "bold"),
+        )
+        chip.pack(side="right", padx=(0, 4))
+        chip.bind("<Button-1>", self._start_move)
+        chip.bind("<B1-Motion>", self._do_move)
+
+        self.status = tk.Label(
+            self.root,
+            text=IDLE_STATUS,
+            bg=BG,
+            fg="#8a93a6",
+            font=("Sans", 10),
+            anchor="w",
+        )
+        self.status.pack(fill="x", padx=12)
+
+        self.log = tk.Text(
+            self.root,
+            bg=BG,
+            fg=FG,
+            bd=0,
+            height=10,
+            wrap="word",
+            font=("Sans", 12),
+            state="disabled",
+        )
+        self.log.pack(fill="both", expand=True, padx=12, pady=8)
+        self.log.tag_config("user", foreground=ACCENT)
+        self.log.tag_config("jarvis", foreground=FG)
+        self.log.tag_config("muted", foreground="#6b7280")
+
+        self.entry = tk.Entry(
+            self.root,
+            bg="#1a1d26",
+            fg=FG,
+            bd=0,
+            font=("Sans", 12),
+            insertbackground=FG,
+        )
+        self.entry.pack(fill="x", padx=12, pady=(0, 4))
+        self.entry.bind("<Return>", self._submit)
+        self.entry.bind("<Escape>", lambda _e: self.root.withdraw())
+
+        btns = tk.Frame(self.root, bg=BG)
+        btns.pack(fill="x", padx=12, pady=(0, 10))
+        self.mic_btn = tk.Button(
+            btns,
+            text="🎙  Talk (Alt+Home or click)",
+            command=self._toggle_listen,
+            bg="#1a1d26",
+            fg=FG,
+            activebackground="#232733",
+            bd=0,
+            padx=10,
+        )
+        self.mic_btn.pack(side="left")
+
+        self.root.bind_all(HOTKEY, lambda _e: self._toggle_listen())
+
+    # --- thread-safe dispatch ---
+    def _on_ui(self, fn: Callable[[], None]) -> None:
+        if self._closed:
+            return
+        if threading.current_thread() is threading.main_thread():
+            fn()
+        else:
+            try:
+                self.root.after(0, lambda: None if self._closed else fn())
+            except tk.TclError:
+                pass
+
+    # --- window movement & lifecycle ---
+    def _start_move(self, event):
+        self._dx, self._dy = event.x, event.y
+
+    def _do_move(self, event):
+        self.root.geometry(f"+{event.x_root - self._dx}+{event.y_root - self._dy}")
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._stop_listening.set()
+        try:
+            self.on_close()
+        finally:
+            try:
+                self.root.destroy()
+            except tk.TclError:
+                pass
+
+    # --- conversation log (thread-safe) ---
+    def _append(self, text: str, tag: str) -> None:
+        def apply():
+            self.log.configure(state="normal")
+            self.log.insert("end", text + "\n", tag)
+            self.log.see("end")
+            self.log.configure(state="disabled")
+        self._on_ui(apply)
+
+    def show_user(self, text: str) -> None:
+        self._append(f"you: {text}", "user")
+
+    def show_jarvis(self, text: str) -> None:
+        self._append(f"jarvis: {text}", "jarvis")
+
+    def show_status(self, text: str) -> None:
+        self._on_ui(lambda: self.status.configure(text=text))
+
+    def show_tool(self, name: str, detail: str = "") -> None:
+        compact = " ".join(detail.split())[:80]
+        line = f"  ⚙ {name}" + (f": {compact}" if compact else "")
+        self._append(line, "muted")
+
+    # --- text input ---
+    def _submit(self, _event=None) -> None:
+        text = self.entry.get().strip()
+        if text:
+            self.entry.delete(0, "end")
+            self.show_user(text)
+            self.on_text(text)
+
+    # --- voice input ---
+    def _toggle_listen(self) -> None:
+        if self._listening:
+            self._stop_listening.set()
+        else:
+            self._start_listening()
+
+    def _start_listening(self) -> None:
+        if self._listening:
+            return
+        self._listening = True
+        self._stop_listening.clear()
+        self.mic_btn.configure(text="🔴  listening… (Alt+Home or click to stop)", fg="#ff6b6b")
+        self.show_status("listening…")
+
+        def worker():
+            text = ""
+            err: str | None = None
+            try:
+                result = self._recognizer.record_and_transcribe(self._stop_listening)
+                text = result.text if result.ok else ""
+            except Exception as e:
+                err = str(e)
+
+            def done():
+                self._listening = False
+                self.mic_btn.configure(text="🎙  Talk (Alt+Home or click)", fg=FG)
+                if err:
+                    self.show_status(f"mic/STT error: {err[:60]}")
+                elif text:
+                    self.show_status(IDLE_STATUS)
+                    self.show_user(text)
+                    self.on_text(text)
+                else:
+                    self.show_status("didn't catch that — try again")
+
+            self._on_ui(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def run(self) -> None:
+        self.root.mainloop()
